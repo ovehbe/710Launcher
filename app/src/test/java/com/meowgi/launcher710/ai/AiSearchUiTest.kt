@@ -454,6 +454,36 @@ class AiSearchUiTest {
     }
 
     @Test
+    fun printqTokenIsEncryptedAndIndependentOfTheApiKey() {
+        val cipher = XorCipher()
+        val secrets = AiSecrets(context, cipher)
+        val raw = context.getSharedPreferences(AiSecrets.PREFS_NAME, Context.MODE_PRIVATE)
+        val token = "private-printq-token"
+        assertFalse(secrets.hasPrintqToken)
+        secrets.apiKey = "ai-key"
+        for (blank in listOf("", "  \t")) {
+            secrets.printqToken = "  $token  "
+            assertTrue(secrets.hasPrintqToken)
+            assertEquals(token, AiSecrets(context, cipher).printqToken)
+            assertEquals(setOf("api_key", "printq_token"), raw.all.keys)
+            assertFalse(raw.all.values.any { it.toString().contains(token) })
+            assertEquals("ai-key", secrets.apiKey)
+            secrets.printqToken = blank
+            assertFalse(secrets.hasPrintqToken)
+            assertNull(secrets.printqToken)
+            assertEquals("ai-key", secrets.apiKey)
+        }
+        secrets.printqToken = token
+        secrets.apiKey = "another-key"
+        assertEquals(token, secrets.printqToken)
+        secrets.apiKey = null
+        assertEquals(token, secrets.printqToken)
+        assertEquals(setOf("printq_token"), raw.all.keys)
+        cipher.fail = true
+        assertNull(secrets.printqToken)
+    }
+
+    @Test
     fun androidBackupsExcludeTheKeyFile() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         assertTrue(manifest.contains("android:fullBackupContent=\"@xml/backup_rules\""))

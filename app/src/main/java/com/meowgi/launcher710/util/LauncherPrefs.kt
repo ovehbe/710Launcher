@@ -17,7 +17,7 @@ data class SearchCommandData(
     val actionName: String?
 )
 
-class LauncherPrefs(context: Context) {
+class LauncherPrefs(context: Context) : PrintqPending.Store {
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences("meowgi_launcher710_settings", Context.MODE_PRIVATE)
@@ -586,6 +586,41 @@ class LauncherPrefs(context: Context) {
     var notesDestinationPhone: String?
         get() = prefs.getString("notesDestinationPhone", null)
         set(v) = prefs.edit().putString("notesDestinationPhone", v).apply()
+
+    var printqServerUrl: String
+        get() = prefs.getString("printqServerUrl", null).orEmpty().ifBlank { PrintqConfig.DEFAULT_SERVER_URL }
+        set(v) = prefs.edit().putString("printqServerUrl", v.trim().ifBlank { PrintqConfig.DEFAULT_SERVER_URL }).apply()
+
+    var printqPrinter: String
+        get() = prefs.getString("printqPrinter", null) ?: ""
+        set(v) = prefs.edit().putString("printqPrinter", v).apply()
+
+    override var printqAiTidy: Boolean
+        get() = prefs.getBoolean("printqAiTidy", false)
+        set(v) = prefs.edit().putBoolean("printqAiTidy", v).apply()
+
+    override val printqPendingText: String?
+        get() = prefs.getString("printqPendingText", null)
+
+    override val printqPendingKey: String?
+        get() = prefs.getString("printqPendingKey", null)
+
+    override val printqPendingPayload: String?
+        get() = prefs.getString("printqPendingPayload", null)
+
+    override val printqPendingTidyFailed: Boolean
+        get() = prefs.getBoolean("printqPendingTidyFailed", false)
+
+    // Called on IO: commit the original and its exact request together before sending.
+    override fun setPrintqPending(text: String?, request: PrintqPending.Request?): Boolean = prefs.edit()
+        .putString("printqPendingText", text)
+        .putString("printqPendingKey", request?.key)
+        .putString("printqPendingPayload", request?.payload)
+        .apply {
+            if (request == null) remove("printqPendingTidyFailed")
+            else putBoolean("printqPendingTidyFailed", request.tidyFailed)
+        }
+        .commit()
 
     // --- AI answers (the API key is in AiSecrets, never here) ---
     var aiEnabled: Boolean
