@@ -2,15 +2,29 @@ package com.meowgi.launcher710.ui.settings
 
 import android.content.Intent
 import android.provider.Settings
+import android.text.InputType
 import android.view.KeyEvent
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.lifecycle.lifecycleScope
 import com.meowgi.launcher710.R
 import com.meowgi.launcher710.RestartLauncherActivity
 import com.meowgi.launcher710.ai.AiSearchTrigger
 import com.meowgi.launcher710.util.ContactSearchHelper
+import com.meowgi.launcher710.util.PrintqClient
+import com.meowgi.launcher710.util.PrintqConfig
+import com.meowgi.launcher710.util.PrintqOutcome
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 internal enum class SettingsScreen(val title: String, val summary: String) {
     HOME("Settings", ""),
@@ -430,12 +444,15 @@ private fun SettingsActivity.getNotesDestinationLabel(): String {
     return when (app) {
         null, "" -> "Google Keep"
         "share" -> "Share sheet (ask each time)"
+        "printq" -> "Print (printq)"
         else -> "Custom app"
     }
 }
 
 private fun SettingsActivity.showNotesDestinationPicker() {
-    val options = listOf("Google Keep (com.google.android.keep)", "Share sheet (ask each time)", "WhatsApp phone number")
+    val options = listOf(
+        "Google Keep (com.google.android.keep)", "Share sheet (ask each time)", "WhatsApp phone number", "Print (printq)"
+    )
     val builder = AlertDialog.Builder(this, dialogTheme)
         .setTitle("Notes go to")
         .setItems(options.toTypedArray()) { _, which ->
@@ -451,10 +468,86 @@ private fun SettingsActivity.showNotesDestinationPicker() {
                     rebuildSettings()
                 }
                 2 -> showWhatsAppPhoneDialog()
+                3 -> showPrintqDialog()
             }
         }
         .setNegativeButton("Cancel", null)
     builder.show()
+}
+
+private fun SettingsActivity.showPrintqDialog() {
+    val server = EditText(this).apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        isSingleLine = true
+        setText(prefs.printqServerUrl)
+    }
+    val token = EditText(this).apply {
+        isSingleLine = true
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        isSaveEnabled = false
+        hint = if (aiSecrets.hasPrintqToken) "Saved. Leave blank to keep it" else "API token"
+    }
+    val printer = EditText(this).apply {
+        isSingleLine = true
+        setText(prefs.printqPrinter)
+        hint = "Blank = default printer"
+    }
+    val fields = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        addView(TextView(context).apply { text = "Server URL" })
+        addView(server)
+        addView(TextView(context).apply { text = "API token" })
+        addView(token)
+        addView(TextView(context).apply { text = "Printer name (optional)" })
+        addView(printer)
+    }
+    fun serverUrl() = server.text.toString().trim().ifBlank { PrintqConfig.DEFAULT_SERVER_URL }
+
+    val dialog = AlertDialog.Builder(this, dialogTheme)
+        .setTitle("Print (printq)")
+        .setView(ScrollView(this).apply { addView(fields) })
+        .setPositiveButton("Save", null)
+        .setNeutralButton("Test print", null)
+        .setNegativeButton("Cancel", null)
+        .show()
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val url = serverUrl()
+        if (!PrintqConfig.isValidServerUrl(url)) {
+            server.error = "Use an HTTPS server URL."
+            return@setOnClickListener
+        }
+        val enteredToken = token.text.toString().trim()
+        if (enteredToken.isNotEmpty()) aiSecrets.printqToken = enteredToken
+        prefs.printqServerUrl = url
+        prefs.printqPrinter = printer.text.toString().trim()
+        prefs.notesDestinationApp = "printq"
+        prefs.notesDestinationPhone = null
+        dialog.dismiss()
+        rebuildSettings()
+    }
+    val test = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+    test.setOnClickListener {
+        val url = serverUrl()
+        val enteredToken = token.text.toString().trim()
+        val name = printer.text.toString().trim()
+        test.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val config = PrintqConfig(url, enteredToken.ifBlank { aiSecrets.printqToken }, name)
+                    PrintqClient().send(config, "Launcher710 printq test", UUID.randomUUID().toString())
+                }
+                val message = when (result) {
+                    is PrintqOutcome.Printed -> "Sent to printer"
+                    is PrintqOutcome.Failed -> result.reason.message
+                }
+                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+            } finally {
+                test.isEnabled = true
+            }
+        }
+    }
 }
 
 private fun SettingsActivity.showWhatsAppPhoneDialog() {

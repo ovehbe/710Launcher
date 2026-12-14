@@ -37,6 +37,10 @@ import com.meowgi.launcher710.util.CurrencyRatesCacheInterface
 import com.meowgi.launcher710.util.DialNumber
 import com.meowgi.launcher710.util.LauncherPrefs
 import com.meowgi.launcher710.util.PlainWordsCommands
+import com.meowgi.launcher710.util.PrintqClient
+import com.meowgi.launcher710.util.PrintqConfig
+import com.meowgi.launcher710.util.PrintqOutcome
+import com.meowgi.launcher710.util.PrintqPending
 import com.meowgi.launcher710.util.SearchCommandData
 import com.meowgi.launcher710.util.SearchNormalizer
 import com.meowgi.launcher710.util.SearchRanker
@@ -44,7 +48,10 @@ import com.meowgi.launcher710.util.WebSuggestions
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleCoroutineScope
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Voice dictation diagnostics (privacy-safe, no transcripts or queries)
 internal object VoiceDiagnostics {
@@ -231,6 +238,12 @@ class SearchOverlay @JvmOverloads constructor(
     private var searchContextLabel: String = "Extended"
     private var currentDialDigits = ""
     private var currentCommand: PlainWordsCommands.CommandResult? = null
+    private var printqJob: Job? = null
+    /** Runs on IO, including secret lookup and durable pending-key writes. */
+    internal var printqSender: (String) -> PrintqOutcome = { text ->
+        val config = PrintqConfig(prefs.printqServerUrl, AiSecrets(context).printqToken, prefs.printqPrinter)
+        PrintqClient().send(config, text, PrintqPending(prefs))
+    }
 
     // Per-session caches, cleared in show()/showFilter(). Building these touches icon packs,
     // bitmap shaping and PackageManager, which used to happen on every keystroke.
@@ -1143,7 +1156,9 @@ class SearchOverlay @JvmOverloads constructor(
             handleAtContactSearch(query.removePrefix("@").trimStart())
             return
         }
-        webSuggestionsAllowed = true
+        // Keep printer notes out of web suggestion requests and their optional query trace.
+        webSuggestionsAllowed = !(query.startsWith("note", ignoreCase = true) &&
+            query.getOrNull(4)?.isWhitespace() == true && prefs.notesDestinationApp == "printq")
         val layout = dialerLayoutProvider().coerceIn(0, 1)
         val keypadDigits = convertToDialDigits(query, layout)
         val dialDigitsForAppSearch = keypadDigits.filter { it in '0'..'9' }.takeIf { it.isNotEmpty() }
@@ -1552,7 +1567,9 @@ class SearchOverlay @JvmOverloads constructor(
             clearNavSelection()
         }
         commandText.text = command.displayText
-        commandSecondary.text = command.secondaryText
+        commandSecondary.text = if (command.command is PlainWordsCommands.Command.Note && prefs.notesDestinationApp == "printq") {
+            "📝 Note → Printer"
+        } else command.secondaryText
         commandSecondary.visibility = if (command.secondaryText != null) VISIBLE else GONE
         commandRow.visibility = VISIBLE
     }
@@ -1660,10 +1677,7 @@ class SearchOverlay @JvmOverloads constructor(
                 clipboard.setPrimaryClip(ClipData.newPlainText("Time", currentCommand?.displayText ?: ""))
                 Toast.makeText(context, "Time copied to clipboard", Toast.LENGTH_SHORT).show()
             }
-            is PlainWordsCommands.Command.Note -> {
-                sendNote(command.breaksAsNewlines)
-                dismiss()
-            }
+            is PlainWordsCommands.Command.Note -> sendNote(command.breaksAsNewlines)
         }
     }
 
@@ -1698,6 +1712,7 @@ class SearchOverlay @JvmOverloads constructor(
                 }
                 context.startActivity(Intent.createChooser(intent, "Save note to...").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
+            notesApp == "printq" -> return printNote(text)
             notesApp != null && notesApp.isNotEmpty() -> {
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
@@ -1728,6 +1743,25 @@ class SearchOverlay @JvmOverloads constructor(
                     }
                     context.startActivity(Intent.createChooser(fallback, "Save note to...").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
+            }
+        }
+        dismiss()
+    }
+
+    private fun printNote(text: String) {
+        if (printqJob?.isActive == true) return
+        val app = context.applicationContext
+        val query = lastQuery
+        printqJob = lifecycleOwner?.lifecycleScope?.launch {
+            val result = withContext(Dispatchers.IO) { printqSender(text) }
+            when (result) {
+                is PrintqOutcome.Printed -> {
+                    val message = if (result.status == "uncertain") "Sent to printer, check the paper" else "Sent to printer"
+                    Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+                    // Don't discard a different query typed while the request was in flight.
+                    if (visibility == VISIBLE && lastQuery == query) dismiss()
+                }
+                is PrintqOutcome.Failed -> Toast.makeText(app, result.reason.message, Toast.LENGTH_SHORT).show()
             }
         }
     }

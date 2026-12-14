@@ -17,7 +17,7 @@ data class SearchCommandData(
     val actionName: String?
 )
 
-class LauncherPrefs(context: Context) {
+class LauncherPrefs(context: Context) : PrintqPending.Store {
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences("meowgi_launcher710_settings", Context.MODE_PRIVATE)
@@ -586,6 +586,25 @@ class LauncherPrefs(context: Context) {
     var notesDestinationPhone: String?
         get() = prefs.getString("notesDestinationPhone", null)
         set(v) = prefs.edit().putString("notesDestinationPhone", v).apply()
+
+    var printqServerUrl: String
+        get() = prefs.getString("printqServerUrl", null).orEmpty().ifBlank { PrintqConfig.DEFAULT_SERVER_URL }
+        set(v) = prefs.edit().putString("printqServerUrl", v.trim().ifBlank { PrintqConfig.DEFAULT_SERVER_URL }).apply()
+
+    var printqPrinter: String
+        get() = prefs.getString("printqPrinter", null) ?: ""
+        set(v) = prefs.edit().putString("printqPrinter", v).apply()
+
+    override val printqPendingText: String?
+        get() = prefs.getString("printqPendingText", null)
+
+    override val printqPendingKey: String?
+        get() = prefs.getString("printqPendingKey", null)
+
+    // Called on IO: persist the pair together before the request can reach the printer.
+    override fun setPrintqPending(text: String?, key: String?) {
+        prefs.edit().putString("printqPendingText", text).putString("printqPendingKey", key).commit()
+    }
 
     // --- AI answers (the API key is in AiSecrets, never here) ---
     var aiEnabled: Boolean

@@ -1,0 +1,165 @@
+package com.meowgi.launcher710.util
+
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URISyntaxException
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+
+class PrintqConfig(serverUrl: String, token: String?, printer: String = "") {
+    val serverUrl = serverUrl.trim().trimEnd('/')
+    val token = token.orEmpty().trim()
+    val printer = printer.trim()
+
+    companion object {
+        const val DEFAULT_SERVER_URL = "https://print.meowgi.dev"
+
+        fun isValidServerUrl(url: String): Boolean = try {
+            val uri = URI(url)
+            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrEmpty() &&
+                uri.port in -1..65535 && uri.userInfo == null && uri.query == null && uri.fragment == null
+        } catch (_: URISyntaxException) {
+            false
+        }
+    }
+}
+
+enum class PrintqFailure(val message: String) {
+    NOT_CONFIGURED("Set the printer token in Settings"),
+    NO_NETWORK("No network"),
+    BAD_TOKEN("Bad printer token"),
+    KEY_CONFLICT("Note clashed with an earlier one"),
+    SERVER_ERROR("Printer server error"),
+    REJECTED("Printer rejected the note"),
+    JOB_FAILED("Print job failed")
+}
+
+sealed class PrintqOutcome {
+    data class Printed(val jobId: String?, val status: String?) : PrintqOutcome() {
+        // Even a server that echoes request data must not expose it in diagnostics.
+        override fun toString() = "Printed"
+    }
+    data class Failed(val reason: PrintqFailure) : PrintqOutcome()
+}
+
+class TransportResponse(val code: Int, val body: String)
+
+fun interface PrintqTransport {
+    @Throws(IOException::class)
+    fun post(url: String, headers: Map<String, String>, body: ByteArray): TransportResponse
+}
+
+private object HttpPrintqTransport : PrintqTransport {
+    override fun post(url: String, headers: Map<String, String>, body: ByteArray): TransportResponse {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 8_000
+            connection.readTimeout = 15_000
+            connection.instanceFollowRedirects = false
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(body.size)
+            headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+            connection.outputStream.use { it.write(body) }
+            val code = connection.responseCode
+            if (code !in 200..299) return TransportResponse(code, "")
+
+            val bytes = ByteArray(64 * 1024)
+            var size = 0
+            connection.inputStream.use { input ->
+                while (size < bytes.size) {
+                    val n = input.read(bytes, size, bytes.size - size)
+                    if (n <= 0) break
+                    size += n
+                }
+            }
+            return TransportResponse(code, String(bytes, 0, size, Charsets.UTF_8))
+        } finally {
+            connection.disconnect()
+        }
+    }
+}
+
+class PrintqClient(private val transport: PrintqTransport = HttpPrintqTransport) {
+    fun send(config: PrintqConfig, text: String, idempotencyKey: String): PrintqOutcome =
+        send(config, text) { idempotencyKey }
+
+    /** Allocate a durable key only after validation; test prints bypass this store. */
+    fun send(config: PrintqConfig, text: String, pending: PrintqPending): PrintqOutcome =
+        send(config, text) { pending.keyFor(text) }.also { pending.finish(it) }
+
+    private fun send(config: PrintqConfig, text: String, key: () -> String): PrintqOutcome {
+        if (!PrintqConfig.isValidServerUrl(config.serverUrl) || config.token.isBlank() ||
+            config.token.any { it.code !in 32..126 }) {
+            return PrintqOutcome.Failed(PrintqFailure.NOT_CONFIGURED)
+        }
+        val url = if (config.printer.isEmpty()) {
+            "${config.serverUrl}/print"
+        } else {
+            val name = URLEncoder.encode(config.printer, "UTF-8").replace("+", "%20")
+            "${config.serverUrl}/printers/$name/print"
+        }
+        val headers = mapOf(
+            "Authorization" to "Bearer ${config.token}",
+            "Content-Type" to "application/json",
+            "Idempotency-Key" to key()
+        )
+        val body = JSONObject().put("text", text).toString().toByteArray(Charsets.UTF_8)
+        val response = try {
+            transport.post(url, headers, body)
+        } catch (_: IOException) {
+            return PrintqOutcome.Failed(PrintqFailure.NO_NETWORK)
+        }
+        return when (response.code) {
+            in 200..299 -> accepted(response.body)
+            401, 403 -> PrintqOutcome.Failed(PrintqFailure.BAD_TOKEN)
+            409 -> PrintqOutcome.Failed(PrintqFailure.KEY_CONFLICT)
+            in 500..599 -> PrintqOutcome.Failed(PrintqFailure.SERVER_ERROR)
+            else -> PrintqOutcome.Failed(PrintqFailure.REJECTED)
+        }
+    }
+
+    private fun accepted(body: String): PrintqOutcome {
+        val job = try {
+            JSONObject(body)
+        } catch (_: JSONException) {
+            null
+        }
+        val status = job?.opt("status") as? String
+        return if (status == "failed" || status == "canceled") {
+            PrintqOutcome.Failed(PrintqFailure.JOB_FAILED)
+        } else {
+            PrintqOutcome.Printed(job?.opt("id") as? String, status)
+        }
+    }
+}
+
+/** Only the most recent unresolved note is retriable. Never retry automatically. */
+class PrintqPending(private val store: Store) {
+    interface Store {
+        val printqPendingText: String?
+        val printqPendingKey: String?
+        fun setPrintqPending(text: String?, key: String?)
+    }
+
+    fun keyFor(text: String): String {
+        val key = store.printqPendingKey
+        if (store.printqPendingText == text && !key.isNullOrBlank()) return key
+        return UUID.randomUUID().toString().also { store.setPrintqPending(text, it) }
+    }
+
+    fun finish(outcome: PrintqOutcome) {
+        if (outcome is PrintqOutcome.Failed) {
+            when (outcome.reason) {
+                PrintqFailure.NOT_CONFIGURED, PrintqFailure.NO_NETWORK,
+                PrintqFailure.BAD_TOKEN, PrintqFailure.SERVER_ERROR -> return
+                PrintqFailure.KEY_CONFLICT, PrintqFailure.REJECTED, PrintqFailure.JOB_FAILED -> Unit
+            }
+        }
+        store.setPrintqPending(null, null)
+    }
+}

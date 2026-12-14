@@ -48,7 +48,7 @@ object KeystoreCipher : SecretCipher {
 }
 
 /**
- * The AI API key, encrypted with a Keystore key in its own prefs file ([PREFS_NAME]). That file
+ * The AI API key and printq token, Keystore-encrypted in their own file ([PREFS_NAME]). That file
  * is left out of the launcher's backups (`BackupEngine.EXCLUDED_PREF_FILES`) and of Android
  * backups (`res/xml/backup_rules.xml`, `data_extraction_rules.xml`): the Keystore key never
  * leaves the device, so a copied ciphertext would be useless anyway.
@@ -58,29 +58,39 @@ class AiSecrets(context: Context, private val cipher: SecretCipher = KeystoreCip
     companion object {
         const val PREFS_NAME = "ai_secrets"
         private const val KEY = "api_key"
+        private const val PRINTQ_TOKEN = "printq_token"
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     val hasApiKey: Boolean get() = prefs.contains(KEY)
+    val hasPrintqToken: Boolean get() = prefs.contains(PRINTQ_TOKEN)
+
+    var apiKey: String?
+        get() = read(KEY)
+        set(value) = write(KEY, value)
+
+    var printqToken: String?
+        get() = read(PRINTQ_TOKEN)
+        set(value) = write(PRINTQ_TOKEN, value)
 
     /** Null when unset, or when it can't be decrypted (e.g. the Keystore key was reset). */
-    var apiKey: String?
-        get() {
-            val stored = prefs.getString(KEY, null) ?: return null
-            return try {
-                String(cipher.decrypt(Base64.decode(stored, Base64.NO_WRAP)), Charsets.UTF_8)
-            } catch (_: Exception) {
-                null
-            }
+    private fun read(key: String): String? {
+        val stored = prefs.getString(key, null) ?: return null
+        return try {
+            String(cipher.decrypt(Base64.decode(stored, Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
         }
-        set(value) {
-            val v = value?.trim()
-            if (v.isNullOrEmpty()) {
-                prefs.edit().remove(KEY).apply()
-            } else {
-                val sealed = cipher.encrypt(v.toByteArray(Charsets.UTF_8))
-                prefs.edit().putString(KEY, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
-            }
+    }
+
+    private fun write(key: String, value: String?) {
+        val v = value?.trim()
+        if (v.isNullOrEmpty()) {
+            prefs.edit().remove(key).apply()
+        } else {
+            val sealed = cipher.encrypt(v.toByteArray(Charsets.UTF_8))
+            prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
         }
+    }
 }
