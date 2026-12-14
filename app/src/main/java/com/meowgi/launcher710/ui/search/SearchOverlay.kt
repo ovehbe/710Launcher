@@ -41,6 +41,7 @@ import com.meowgi.launcher710.util.PrintqClient
 import com.meowgi.launcher710.util.PrintqConfig
 import com.meowgi.launcher710.util.PrintqOutcome
 import com.meowgi.launcher710.util.PrintqPending
+import com.meowgi.launcher710.util.PrintqTidy
 import com.meowgi.launcher710.util.SearchCommandData
 import com.meowgi.launcher710.util.SearchNormalizer
 import com.meowgi.launcher710.util.SearchRanker
@@ -239,10 +240,11 @@ class SearchOverlay @JvmOverloads constructor(
     private var currentDialDigits = ""
     private var currentCommand: PlainWordsCommands.CommandResult? = null
     private var printqJob: Job? = null
-    /** Runs on IO, including secret lookup and durable pending-key writes. */
+    /** Runs on IO, including secret lookup, optional formatting and durable pending-note writes. */
     internal var printqSender: (String) -> PrintqOutcome = { text ->
-        val config = PrintqConfig(prefs.printqServerUrl, AiSecrets(context).printqToken, prefs.printqPrinter)
-        PrintqClient().send(config, text, PrintqPending(prefs))
+        val secrets = AiSecrets(context)
+        val config = PrintqConfig(prefs.printqServerUrl, secrets.printqToken, prefs.printqPrinter)
+        PrintqClient().send(config, text, PrintqPending(prefs, PrintqTidy(prefs, secrets)))
     }
 
     // Per-session caches, cleared in show()/showFilter(). Building these touches icon packs,
@@ -1756,8 +1758,7 @@ class SearchOverlay @JvmOverloads constructor(
             val result = withContext(Dispatchers.IO) { printqSender(text) }
             when (result) {
                 is PrintqOutcome.Printed -> {
-                    val message = if (result.status == "uncertain") "Sent to printer, check the paper" else "Sent to printer"
-                    Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(app, result.message, Toast.LENGTH_SHORT).show()
                     // Don't discard a different query typed while the request was in flight.
                     if (visibility == VISIBLE && lastQuery == query) dismiss()
                 }

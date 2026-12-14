@@ -595,16 +595,32 @@ class LauncherPrefs(context: Context) : PrintqPending.Store {
         get() = prefs.getString("printqPrinter", null) ?: ""
         set(v) = prefs.edit().putString("printqPrinter", v).apply()
 
+    override var printqAiTidy: Boolean
+        get() = prefs.getBoolean("printqAiTidy", false)
+        set(v) = prefs.edit().putBoolean("printqAiTidy", v).apply()
+
     override val printqPendingText: String?
         get() = prefs.getString("printqPendingText", null)
 
     override val printqPendingKey: String?
         get() = prefs.getString("printqPendingKey", null)
 
-    // Called on IO: persist the pair together before the request can reach the printer.
-    override fun setPrintqPending(text: String?, key: String?) {
-        prefs.edit().putString("printqPendingText", text).putString("printqPendingKey", key).commit()
-    }
+    override val printqPendingPayload: String?
+        get() = prefs.getString("printqPendingPayload", null)
+
+    override val printqPendingTidyFailed: Boolean
+        get() = prefs.getBoolean("printqPendingTidyFailed", false)
+
+    // Called on IO: commit the original and its exact request together before sending.
+    override fun setPrintqPending(text: String?, request: PrintqPending.Request?): Boolean = prefs.edit()
+        .putString("printqPendingText", text)
+        .putString("printqPendingKey", request?.key)
+        .putString("printqPendingPayload", request?.payload)
+        .apply {
+            if (request == null) remove("printqPendingTidyFailed")
+            else putBoolean("printqPendingTidyFailed", request.tidyFailed)
+        }
+        .commit()
 
     // --- AI answers (the API key is in AiSecrets, never here) ---
     var aiEnabled: Boolean

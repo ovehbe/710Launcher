@@ -4,6 +4,7 @@ import android.content.Intent
 import android.provider.Settings
 import android.text.InputType
 import android.view.KeyEvent
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -492,6 +493,10 @@ private fun SettingsActivity.showPrintqDialog() {
         setText(prefs.printqPrinter)
         hint = "Blank = default printer"
     }
+    val tidy = CheckBox(this).apply {
+        text = "Tidy with AI before printing"
+        isChecked = prefs.printqAiTidy
+    }
     val fields = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -501,6 +506,12 @@ private fun SettingsActivity.showPrintqDialog() {
         addView(token)
         addView(TextView(context).apply { text = "Printer name (optional)" })
         addView(printer)
+        addView(tidy)
+        addView(TextView(context).apply {
+            text = "Uses the AI answers setup (provider, model, key)"
+            textSize = 12f
+            setTextColor(getColor(R.color.settings_summary))
+        })
     }
     fun serverUrl() = server.text.toString().trim().ifBlank { PrintqConfig.DEFAULT_SERVER_URL }
 
@@ -521,6 +532,7 @@ private fun SettingsActivity.showPrintqDialog() {
         if (enteredToken.isNotEmpty()) aiSecrets.printqToken = enteredToken
         prefs.printqServerUrl = url
         prefs.printqPrinter = printer.text.toString().trim()
+        prefs.printqAiTidy = tidy.isChecked
         prefs.notesDestinationApp = "printq"
         prefs.notesDestinationPhone = null
         dialog.dismiss()

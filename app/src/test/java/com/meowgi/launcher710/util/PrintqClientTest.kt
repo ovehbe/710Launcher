@@ -15,6 +15,23 @@ import java.net.UnknownHostException
 import java.util.UUID
 import javax.net.ssl.SSLException
 
+internal class MemoryPrintqStore : PrintqPending.Store {
+    override var printqAiTidy = false
+    override var printqPendingText: String? = null
+    override var printqPendingKey: String? = null
+    override var printqPendingPayload: String? = null
+    override var printqPendingTidyFailed = false
+    var commitSucceeds = true
+
+    override fun setPrintqPending(text: String?, request: PrintqPending.Request?): Boolean {
+        printqPendingText = text
+        printqPendingKey = request?.key
+        printqPendingPayload = request?.payload
+        printqPendingTidyFailed = request?.tidyFailed ?: false
+        return commitSucceeds
+    }
+}
+
 class PrintqClientTest {
     private val server = "https://print.meowgi.dev"
     private val token = "private-test-token"
@@ -33,18 +50,9 @@ class PrintqClientTest {
         }
     }
 
-    private class MemoryStore : PrintqPending.Store {
-        override var printqPendingText: String? = null
-        override var printqPendingKey: String? = null
-        override fun setPrintqPending(text: String?, key: String?) {
-            printqPendingText = text
-            printqPendingKey = key
-        }
-    }
-
     private val transport = FakeTransport()
     private val client = PrintqClient(transport)
-    private val store = MemoryStore()
+    private val store = MemoryPrintqStore()
     private val pending = PrintqPending(store)
 
     @Test

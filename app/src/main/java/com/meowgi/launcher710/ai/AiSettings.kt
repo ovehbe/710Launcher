@@ -3,7 +3,7 @@ package com.meowgi.launcher710.ai
 import com.meowgi.launcher710.util.LauncherPrefs
 
 data class AiConfig(val baseUrl: String, val apiKey: String, val model: String, val systemPrompt: String) {
-    override fun toString() = "AiConfig(baseUrl=$baseUrl, model=$model, apiKey=•••)"
+    override fun toString() = "AiConfig(model=$model, apiKey=•••)"
 }
 
 sealed class AiConfigResult {

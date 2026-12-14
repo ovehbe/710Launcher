@@ -6,6 +6,7 @@ import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -13,12 +14,22 @@ import androidx.core.view.descendants
 import androidx.test.core.app.ApplicationProvider
 import com.meowgi.launcher710.LauncherActivity
 import com.meowgi.launcher710.R
+import com.meowgi.launcher710.ai.AiConfig
+import com.meowgi.launcher710.ai.AiEvent
+import com.meowgi.launcher710.ai.AiSecrets
+import com.meowgi.launcher710.ai.SecretCipher
 import com.meowgi.launcher710.ui.search.SearchOverlay
 import com.meowgi.launcher710.ui.settings.SettingsActivity
 import com.meowgi.launcher710.ui.settings.SettingsScreen
 import com.meowgi.launcher710.util.LauncherPrefs
+import com.meowgi.launcher710.util.PrintqClient
+import com.meowgi.launcher710.util.PrintqConfig
 import com.meowgi.launcher710.util.PrintqFailure
 import com.meowgi.launcher710.util.PrintqOutcome
+import com.meowgi.launcher710.util.PrintqPending
+import com.meowgi.launcher710.util.PrintqTidy
+import com.meowgi.launcher710.util.TIDY_PROMPT
+import com.meowgi.launcher710.util.TransportResponse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -64,6 +75,9 @@ class PrintqUiTest {
     private fun fields(dialog: AlertDialog) = (dialog.window!!.decorView as ViewGroup)
         .descendants.filterIsInstance<EditText>().toList()
 
+    private fun tidyBox(dialog: AlertDialog) = (dialog.window!!.decorView as ViewGroup)
+        .descendants.filterIsInstance<CheckBox>().single { it.text == "Tidy with AI before printing" }
+
     @Test
     fun testPrintAndCancelLeaveWhatsAppSelectedUntilSave() {
         prefs.notesDestinationPhone = "+12345"
@@ -76,6 +90,14 @@ class PrintqUiTest {
         assertTrue(token.transformationMethod is PasswordTransformationMethod)
         assertTrue(token.text.isEmpty())
         assertEquals("desk", printer.text.toString())
+        val group = printer.parent as ViewGroup
+        val tidy = tidyBox(dialog)
+        assertEquals(group.indexOfChild(printer) + 1, group.indexOfChild(tidy))
+        assertEquals("Uses the AI answers setup (provider, model, key)",
+            (group.getChildAt(group.indexOfChild(tidy) + 1) as TextView).text)
+        assertFalse(tidy.isChecked)
+        tidy.performClick()
+        assertTrue(tidy.isChecked)
         printer.setText("new printer")
         val test = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
         test.performClick()
@@ -88,8 +110,10 @@ class PrintqUiTest {
         assertNull(prefs.notesDestinationApp)
         assertEquals("desk", prefs.printqPrinter)
         assertNull(prefs.printqPendingKey)
+        assertFalse(prefs.printqAiTidy)
 
         val saveDialog = openPrinter(activity)
+        tidyBox(saveDialog).performClick()
         val (url, _, name) = fields(saveDialog)
         url.setText("   ")
         name.setText("  receipt  ")
@@ -99,6 +123,66 @@ class PrintqUiTest {
         assertEquals("printq", prefs.notesDestinationApp)
         assertNull(prefs.notesDestinationPhone)
         assertTrue(activity.container.descendants.filterIsInstance<TextView>().any { it.text == "Print (printq)" })
+        assertTrue(LauncherPrefs(context).printqAiTidy)
+        val reopen = openPrinter(activity)
+        assertTrue(tidyBox(reopen).isChecked)
+        tidyBox(reopen).performClick()
+        reopen.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        main.idle()
+        assertTrue(prefs.printqAiTidy)
+    }
+
+    @Test
+    fun failedTidyIsRememberedInPrefsButOnlyReportedAfterPrintingSucceeds() {
+        prefs.notesDestinationApp = "printq"
+        prefs.printqAiTidy = true
+        val activity = Robolectric.buildActivity(LauncherActivity::class.java).setup().get()
+        val overlay = activity.findViewById<SearchOverlay>(R.id.searchOverlay)
+        val input = activity.findViewById<EditText>(R.id.searchInputInBar)
+        val keys = CopyOnWriteArrayList<String>()
+        val client = PrintqClient { _, headers, _ ->
+            keys += headers.getValue("Idempotency-Key")
+            TransportResponse(if (keys.size == 1) 503 else 201, "")
+        }
+        prefs.aiEnabled = false
+        prefs.aiBaseUrl = " https://ai.example/v1/ "
+        prefs.aiModel = " test-model "
+        prefs.aiSystemPrompt = "Search only"
+        val secrets = AiSecrets(context, object : SecretCipher {
+            override fun encrypt(plain: ByteArray) = plain.reversedArray()
+            override fun decrypt(sealed: ByteArray) = sealed.reversedArray()
+        })
+        secrets.apiKey = "test-key"
+        val configs = CopyOnWriteArrayList<AiConfig>()
+        val tidy = PrintqTidy(prefs, secrets)
+        tidy.streamer = { config, _, _, emit ->
+            configs += config
+            emit(AiEvent.Failure("unavailable"))
+        }
+        overlay.printqSender = { text ->
+            client.send(PrintqConfig(PrintqConfig.DEFAULT_SERVER_URL, "test"), text,
+                PrintqPending(LauncherPrefs(context), tidy))
+        }
+        overlay.show()
+        input.setText("note shopping list")
+        input.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+        awaitToast("Printer server error")
+        assertEquals("note shopping list", input.text.toString())
+        assertEquals("shopping list", prefs.printqPendingText)
+        assertEquals("shopping list", prefs.printqPendingPayload)
+        assertTrue(prefs.printqPendingTidyFailed)
+        assertEquals(keys.single(), prefs.printqPendingKey)
+        prefs.printqAiTidy = false
+        input.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+        awaitToast("AI tidy failed, printed original")
+        assertEquals(AiConfig("https://ai.example/v1", "test-key", "test-model", TIDY_PROMPT), configs.single())
+        assertFalse(prefs.aiEnabled)
+        assertEquals(listOf(keys.first(), keys.first()), keys)
+        assertNull(prefs.printqPendingKey)
+        assertNull(prefs.printqPendingText)
+        assertNull(prefs.printqPendingPayload)
+        assertFalse(prefs.printqPendingTidyFailed)
+        assertEquals(View.GONE, overlay.visibility)
     }
 
     @Test
